@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Playwright & Chrome automation profiles
+playwright_profile/
+playwright-profile/
+chrome-automation-profile/
+ChromeAutomationProfile/
+
+# Build & logs
+dist/
+build/
+*.log
+npm-debug.log*
+
+# OS & editor files
+.DS_Store
+Thumbs.db

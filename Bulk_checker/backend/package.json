@@ -1,0 +1,17 @@
+{
+  "name": "imei-bulk-checker-backend",
+  "version": "2.1.0",
+  "description": "Express + Playwright (Chrome Persistent Context) backend for iOS Device Intelligence Suite",
+  "main": "src/server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.21.1",
+    "playwright": "^1.49.1",
+    "xlsx": "^0.18.5"
+  }
+}
