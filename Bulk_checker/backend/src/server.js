@@ -7,13 +7,13 @@ import { ImeiCheckerRunner } from './scraper.js';
 const PORT = process.env.PORT || 5000;
 const app = express();
 
-app.use(cors());
 app.use((req, res, next) => {
   if (req.headers['access-control-request-private-network']) {
     res.setHeader('Access-Control-Allow-Private-Network', 'true');
   }
   next();
 });
+app.use(cors());
 app.use(express.json({ limit: '5mb' }));
 
 function isVercelWithoutRemoteCdp() {
