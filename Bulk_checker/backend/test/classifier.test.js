@@ -549,3 +549,32 @@ test('Chrome launcher cleans hung ChromeAutomationProfile processes, spawns with
   assert.equal(connectedWsUrl, 'ws://127.0.0.1:9222/devtools/browser/test-id');
   assert.equal(runner.launchedFreshChrome, true);
 });
+
+test('connectOrLaunchRealChrome fails cleanly on Vercel serverless without CHROME_CDP_URL and connects via CHROME_CDP_URL when provided', async () => {
+  const prevVercel = process.env.VERCEL;
+  const prevCdp = process.env.CHROME_CDP_URL;
+  try {
+    process.env.VERCEL = '1';
+    delete process.env.CHROME_CDP_URL;
+    const runner = new ImeiCheckerRunner({});
+    await assert.rejects(
+      () => runner.connectOrLaunchRealChrome(),
+      /cannot launch desktop Chrome inside Vercel serverless/i
+    );
+
+    process.env.CHROME_CDP_URL = 'wss://remote-cdp.example.com/devtools/browser/abc';
+    let connectedRemote = '';
+    await runner.connectOrLaunchRealChrome({
+      connectCdpFn: async (url) => {
+        connectedRemote = url;
+        return { contexts: () => [] };
+      },
+    });
+    assert.equal(connectedRemote, 'wss://remote-cdp.example.com/devtools/browser/abc');
+  } finally {
+    if (prevVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = prevVercel;
+    if (prevCdp === undefined) delete process.env.CHROME_CDP_URL;
+    else process.env.CHROME_CDP_URL = prevCdp;
+  }
+});

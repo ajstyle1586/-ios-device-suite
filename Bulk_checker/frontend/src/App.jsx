@@ -66,6 +66,12 @@ export default function App() {
   // Mode: 'chrome-auto' | 'smart-paste' | 'bulk-api'
   const [engineMode, setEngineMode] = useState('chrome-auto');
   const [backendOnline, setBackendOnline] = useState(false);
+  const [cloudServerless, setCloudServerless] = useState(false);
+  const [localBridgeOnline, setLocalBridgeOnline] = useState(false);
+  const [bridgeCheckTick, setBridgeCheckTick] = useState(0);
+  const [localBridgeUrl, setLocalBridgeUrl] = useState(
+    saved?.localBridgeUrl || 'http://localhost:5000'
+  );
 
   // Settings Modal state
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -168,26 +174,57 @@ export default function App() {
           apiMethod,
           apiDelayMs,
           useBackendProxy,
+          localBridgeUrl,
         })
       );
     } catch {
       // Ignore storage quota errors
     }
-  }, [checkSiteUrl, minDelaySec, maxDelaySec, apiUrl, apiKey, apiMethod, apiDelayMs, useBackendProxy]);
+  }, [
+    checkSiteUrl,
+    minDelaySec,
+    maxDelaySec,
+    apiUrl,
+    apiKey,
+    apiMethod,
+    apiDelayMs,
+    useBackendProxy,
+    localBridgeUrl,
+  ]);
 
-  // Connect to backend SSE for Playwright Chrome Automation updates
+  const isLocalHostOrigin =
+    typeof window !== 'undefined' &&
+    ['localhost', '127.0.0.1'].includes(window.location.hostname);
+
+  const normalizedBridgeBase = useMemo(
+    () => String(localBridgeUrl || 'http://localhost:5000').trim().replace(/\/+$/, ''),
+    [localBridgeUrl]
+  );
+
+  const chromeApiBase =
+    !isLocalHostOrigin && localBridgeOnline ? normalizedBridgeBase : '';
+
+  const chromeApiUrl = (apiPath) => `${chromeApiBase}${apiPath}`;
+
+  const chromeRunnerReady = localBridgeOnline || (backendOnline && !cloudServerless);
+
+  // Detect cloud serverless mode vs local Chrome runner & connect SSE cleanly
   useEffect(() => {
+    let cancelled = false;
     let eventSource;
     let reconnectTimer;
+    let bridgePollTimer;
 
-    const connect = () => {
-      eventSource = new EventSource('/api/events');
+    const connectSse = (baseUrl) => {
+      eventSource?.close();
+      eventSource = new EventSource(`${baseUrl}/api/events`);
 
       eventSource.addEventListener('open', () => {
-        setBackendOnline(true);
+        if (!cancelled) setBackendOnline(true);
       });
 
       eventSource.addEventListener('state', (evt) => {
+        if (cancelled) return;
         setBackendOnline(true);
         try {
           setServerState(JSON.parse(evt.data));
@@ -197,18 +234,69 @@ export default function App() {
       });
 
       eventSource.onerror = () => {
-        setBackendOnline(false);
         eventSource.close();
-        reconnectTimer = setTimeout(connect, 2500);
+        if (cancelled) return;
+        if (baseUrl) {
+          setLocalBridgeOnline(false);
+        } else {
+          setBackendOnline(false);
+        }
+        reconnectTimer = setTimeout(() => {
+          if (!cancelled) connectSse(baseUrl);
+        }, 3000);
       };
     };
 
-    connect();
+    const probeTargets = async () => {
+      let originChromeSupported = false;
+      try {
+        const res = await fetch('/api/health');
+        if (res.ok) {
+          const data = await res.json();
+          if (!cancelled) {
+            setBackendOnline(true);
+            const isServerlessOnly = data.chromeSupported === false;
+            setCloudServerless(isServerlessOnly);
+            originChromeSupported = !isServerlessOnly;
+          }
+        }
+      } catch {
+        if (!cancelled) setBackendOnline(false);
+      }
+
+      if (!isLocalHostOrigin && normalizedBridgeBase) {
+        try {
+          const bridgeRes = await fetch(`${normalizedBridgeBase}/api/health`);
+          if (bridgeRes.ok) {
+            const bridgeData = await bridgeRes.json();
+            if (!cancelled && bridgeData.chromeSupported !== false) {
+              setLocalBridgeOnline(true);
+              connectSse(normalizedBridgeBase);
+              return;
+            }
+          }
+        } catch {
+          if (!cancelled) setLocalBridgeOnline(false);
+        }
+      }
+
+      if (originChromeSupported && !cancelled) {
+        connectSse('');
+      } else if (!cancelled && !isLocalHostOrigin) {
+        bridgePollTimer = setTimeout(probeTargets, 5000);
+      } else if (!cancelled) {
+        reconnectTimer = setTimeout(probeTargets, 2500);
+      }
+    };
+
+    probeTargets();
     return () => {
+      cancelled = true;
       clearTimeout(reconnectTimer);
+      clearTimeout(bridgePollTimer);
       eventSource?.close();
     };
-  }, []);
+  }, [isLocalHostOrigin, normalizedBridgeBase, bridgeCheckTick]);
 
   const isChromeActive = [
     'RUNNING',
@@ -481,8 +569,8 @@ export default function App() {
     setLastClassified(null);
     setPasteBuffer('');
     setApiStatus('IDLE');
-    if (backendOnline) {
-      fetch('/api/reset', { method: 'POST' }).catch(() => {});
+    if (chromeRunnerReady) {
+      fetch(chromeApiUrl('/api/reset'), { method: 'POST' }).catch(() => {});
     }
   };
 
@@ -505,7 +593,7 @@ export default function App() {
     }
 
     try {
-      const res = await fetch('/api/start', {
+      const res = await fetch(chromeApiUrl('/api/start'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -524,20 +612,20 @@ export default function App() {
     }
   };
 
-  const handlePauseChrome = async () => fetch('/api/pause', { method: 'POST' });
+  const handlePauseChrome = async () => fetch(chromeApiUrl('/api/pause'), { method: 'POST' });
   const handleResumeChrome = async () =>
-    fetch('/api/resume', {
+    fetch(chromeApiUrl('/api/resume'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ targetUrl: checkSiteUrl }),
     });
   const handleRetryFailedAndResume = async () =>
-    fetch('/api/resume', {
+    fetch(chromeApiUrl('/api/resume'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ targetUrl: checkSiteUrl, retryFailed: true }),
     });
-  const handleStopChrome = async () => fetch('/api/stop', { method: 'POST' });
+  const handleStopChrome = async () => fetch(chromeApiUrl('/api/stop'), { method: 'POST' });
 
   const retryableFailedRows = useMemo(
     () =>
@@ -569,7 +657,7 @@ export default function App() {
     }));
 
     try {
-      const res = await fetch('/api/start', {
+      const res = await fetch(chromeApiUrl('/api/start'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -812,6 +900,13 @@ export default function App() {
           classes: 'border-[#E5E7EB] bg-white text-[#0F172A]',
         };
       }
+      if (cloudServerless && !localBridgeOnline) {
+        return {
+          label: 'Cloud · API / Paste Ready',
+          dot: 'bg-amber-500',
+          classes: 'border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]',
+        };
+      }
     }
     return {
       label: backendOnline ? 'Ready' : 'Offline',
@@ -820,7 +915,7 @@ export default function App() {
         ? 'border-[#E5E7EB] bg-white text-[#0F172A]'
         : 'border-[#FECDD3] bg-[#FFF1F2] text-[#9F1239]',
     };
-  }, [engineMode, serverState.status, backendOnline]);
+  }, [engineMode, serverState.status, backendOnline, cloudServerless, localBridgeOnline]);
 
   return (
     <div className="luxury-canvas min-h-screen text-[#0F172A]">
@@ -1231,13 +1326,48 @@ export default function App() {
 
               {/* Execution Controls */}
               <div className="mt-5 space-y-3 border-t border-[#E5E7EB] pt-4">
+                {engineMode === 'chrome-auto' && cloudServerless && !localBridgeOnline && (
+                  <div className="mb-3 rounded-xl border border-[#FDE68A] bg-[#FFFBEB] p-4 text-xs text-[#92400E]">
+                    <p className="font-semibold text-[#0F172A]">
+                      Production Cloud Mode: Desktop Chrome cannot run inside Vercel servers
+                    </p>
+                    <p className="mt-1 leading-relaxed">
+                      Start the local Chrome runner on your PC (<code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px]">cd Bulk_checker/backend &amp;&amp; npm start</code>) to connect this live page to your Windows Chrome on <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px]">{normalizedBridgeBase}</code>, or use Smart-Paste / Bulk API right here in production.
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setBridgeCheckTick((n) => n + 1)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#0F172A] bg-[#0F172A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1E293B]"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5 text-[#C5A059]" />
+                        Connect Local Chrome Bridge
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEngineMode('smart-paste')}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#E5E7EB] bg-white px-3 py-1.5 text-xs font-semibold text-[#0F172A] hover:border-[#C5A059]"
+                      >
+                        Switch to Smart-Paste
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEngineMode('bulk-api')}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#E5E7EB] bg-white px-3 py-1.5 text-xs font-semibold text-[#0F172A] hover:border-[#C5A059]"
+                      >
+                        Switch to Bulk API
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {engineMode === 'chrome-auto' && (
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex flex-wrap items-center gap-2.5">
                       <button
                         type="button"
                         onClick={handleStartChromeAuto}
-                        disabled={!backendOnline || isChromeActive || queuedDevices.length === 0}
+                        disabled={!chromeRunnerReady || isChromeActive || queuedDevices.length === 0}
                         className="inline-flex items-center gap-2 rounded-xl border border-[#0F172A] bg-[#0F172A] px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-all hover:border-[#C5A059] hover:bg-[#1E293B] disabled:cursor-not-allowed disabled:border-[#E5E7EB] disabled:bg-slate-100 disabled:text-[#64748B]"
                       >
                         <Play className="h-4 w-4 text-[#C5A059]" />
@@ -1248,7 +1378,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={handleRetryFailed}
-                          disabled={!backendOnline}
+                          disabled={!chromeRunnerReady}
                           className="inline-flex items-center gap-2 rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-4 py-2.5 text-sm font-semibold text-[#92400E] shadow-sm transition hover:bg-amber-100 disabled:opacity-40"
                         >
                           <RotateCcw className="h-4 w-4" />
@@ -1879,6 +2009,19 @@ export default function App() {
                       className="tabular-mono w-full rounded-xl border border-[#E5E7EB] bg-[#FAF9F6] px-3 py-2 text-xs text-[#0F172A]"
                     />
                   </div>
+                </div>
+
+                <div className="pt-2">
+                  <span className="mb-1 block text-xs text-[#64748B]">
+                    Local Chrome Bridge URL (for connecting hosted Vercel UI to your PC&apos;s Chrome)
+                  </span>
+                  <input
+                    type="url"
+                    value={localBridgeUrl}
+                    onChange={(e) => setLocalBridgeUrl(e.target.value)}
+                    placeholder="http://localhost:5000"
+                    className="tabular-mono w-full rounded-xl border border-[#E5E7EB] bg-[#FAF9F6] px-3.5 py-2 text-xs text-[#0F172A] outline-none focus:border-[#0F172A] focus:bg-white"
+                  />
                 </div>
               </div>
 

@@ -8,7 +8,17 @@ const PORT = process.env.PORT || 5000;
 const app = express();
 
 app.use(cors());
+app.use((req, res, next) => {
+  if (req.headers['access-control-request-private-network']) {
+    res.setHeader('Access-Control-Allow-Private-Network', 'true');
+  }
+  next();
+});
 app.use(express.json({ limit: '5mb' }));
+
+function isVercelWithoutRemoteCdp() {
+  return Boolean(process.env.VERCEL) && !process.env.CHROME_CDP_URL?.trim();
+}
 
 const sseClients = new Set();
 
@@ -29,7 +39,14 @@ const runner = new ImeiCheckerRunner({
 });
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, mode: 'chrome-persistent', status: runner.status });
+  const cloudLimited = isVercelWithoutRemoteCdp();
+  res.json({
+    ok: true,
+    mode: cloudLimited ? 'vercel-serverless' : 'chrome-persistent',
+    serverless: Boolean(process.env.VERCEL),
+    chromeSupported: !cloudLimited,
+    status: runner.status,
+  });
 });
 
 app.get('/api/status', (_req, res) => {
@@ -52,6 +69,13 @@ app.get('/api/events', (req, res) => {
 
 app.post('/api/start', async (req, res) => {
   try {
+    if (isVercelWithoutRemoteCdp()) {
+      return res.status(400).json({
+        error:
+          'Chrome Auto-Check requires your local Chrome Runner (http://localhost:5000) or CHROME_CDP_URL because Vercel serverless containers cannot open desktop Chrome. Start your local backend on your PC or switch to Smart-Paste / Bulk API.',
+      });
+    }
+
     const {
       devices,
       imeis,

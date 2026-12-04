@@ -51,18 +51,29 @@ const RESULT_CONTENT_REGEX =
   /(?:model\s*(?:description|name)?\s*[:\t]|imei\s*(?:number)?\s*[:\t]|serial\s*(?:number)?\s*[:\t]|activated\s*[:\t-]?\s*(?:yes|no)\b|warranty|sim[-\s]?lock\s*[:\t]|unlocked\s*[:\t]|error\s*!|invalid\s+(?:imei|serial)|not\s+found|daily\s+limit)/i;
 
 function findChromeExecutable() {
-  const candidates = [
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-    process.env.LOCALAPPDATA
-      ? path.join(process.env.LOCALAPPDATA, 'Google\\Chrome\\Application\\chrome.exe')
-      : '',
-  ].filter(Boolean);
+  const candidates =
+    process.platform === 'win32'
+      ? [
+          'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+          'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+          process.env.LOCALAPPDATA
+            ? path.join(process.env.LOCALAPPDATA, 'Google\\Chrome\\Application\\chrome.exe')
+            : '',
+        ]
+      : [
+          '/usr/bin/google-chrome',
+          '/usr/bin/google-chrome-stable',
+          '/usr/bin/chromium',
+          '/usr/bin/chromium-browser',
+          '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+        ];
 
-  return candidates.find((p) => fs.existsSync(p)) || null;
+  return candidates.filter(Boolean).find((p) => fs.existsSync(p)) || null;
 }
 
 function killStaleAutomationChrome() {
+  if (process.platform !== 'win32') return;
+
   try {
     execFileSync(
       'powershell.exe',
@@ -273,6 +284,21 @@ export class ImeiCheckerRunner {
     pollIntervalMs = 500,
     pollTimeoutMs = 10000,
   } = {}) {
+    const remoteCdpUrl = process.env.CHROME_CDP_URL?.trim();
+    if (remoteCdpUrl) {
+      this.log('info', `Connecting to remote Chrome CDP (${remoteCdpUrl})...`);
+      this.cdpBrowser = await connectCdpFn(remoteCdpUrl);
+      this.launchedFreshChrome = false;
+      this.log('success', `Connected to remote Chrome CDP session.`);
+      return;
+    }
+
+    if (process.env.VERCEL && !chromeExePath) {
+      throw new Error(
+        'Chrome Auto-Check cannot launch desktop Chrome inside Vercel serverless containers. Run the local backend (npm start) on your PC for the Local Chrome Bridge, or use Smart-Paste / Bulk API.'
+      );
+    }
+
     try {
       this.log('info', `Checking running Chrome CDP on ${CDP_HTTP_BASE}/json/version...`);
       const wsUrl = await getWsUrlFn();
