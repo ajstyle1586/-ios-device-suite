@@ -240,6 +240,10 @@ function flattenApiJsonToText(obj) {
   return parts.join('\n');
 }
 
-app.listen(PORT, () => {
-  console.log(`iOS Device Intelligence Backend ready on http://localhost:${PORT}`);
-});
+if (!process.env.VERCEL) {
+  app.listen(PORT, () => {
+    console.log(`iOS Device Intelligence Backend ready on http://localhost:${PORT}`);
+  });
+}
+
+export default app;
